@@ -1,0 +1,2 @@
+### Health
+GET {{server_base_url}}/health

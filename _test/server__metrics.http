@@ -1,0 +1,2 @@
+### Metrics
+GET {{server_base_url}}/metrics

@@ -1,0 +1,16 @@
+services:
+  cgroup-monitor:
+    build:
+      context: .
+      dockerfile: ./server/devops/Dockerfile
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE:-python:3.12-slim}
+    container_name: "${PROJECT_NAME}-cgroup-monitor"
+    ports:
+      - "${APP_PORT}:8080"
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:ro
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
