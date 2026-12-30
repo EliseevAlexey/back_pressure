@@ -57,3 +57,36 @@ def evaluate_resources(metrics: dict, thresholds: dict):
         "status": "OK" if healthy else "NOT_OK",
         "checks": checks,
     }
+
+
+def evaluate_resources(metrics: dict, thresholds: dict):
+    checks = {}
+
+    for name, threshold in thresholds.items():
+        section, metric = SUPPORTED_THRESHOLDS[name]
+        actual = metrics.get(section, {}).get(metric)
+
+        if actual is None and name == "cpu_utilization_percent":
+            status = "WARMING_UP"
+        else:
+            status = (
+                "OK"
+                if actual is not None and actual <= threshold
+                else "NOT_OK"
+            )
+
+        checks[name] = {
+            "actual": actual,
+            "threshold": threshold,
+            "status": status,
+        }
+
+    healthy = all(
+        check["status"] != "NOT_OK"
+        for check in checks.values()
+    )
+
+    return {
+        "status": "OK" if healthy else "NOT_OK",
+        "checks": checks,
+    }

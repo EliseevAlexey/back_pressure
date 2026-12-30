@@ -1,7 +1,11 @@
-### Metrics
-GET {{server_base_url}}/metrics
+### 1. Warm up CPU measurement (200)
+GET {{server_base_url}}/test
 
+### 2. Establish baseline (200)
+GET {{server_base_url}}/test
 
+### 3. Generate CPU load (202)
+POST {{server_base_url}}/busy?seconds=10
 
-### TEST
+### 4. Check resource health (503)
 GET {{server_base_url}}/test
