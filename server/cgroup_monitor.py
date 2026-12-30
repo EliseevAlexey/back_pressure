@@ -5,45 +5,73 @@ from pathlib import Path
 
 class CgroupMonitor:
 
-    def __init__(self):
-        self.cgroup_path = self._resolve_cgroup_path()
+    def __init__(self, root="/sys/fs/cgroup"):
+        self.root = Path(root)
+        self.path = self._resolve_cgroup_path()
+
         self.previous_cpu = None
         self.previous_time = None
 
-    def _resolve_cgroup_path(self) -> Path:
-        """
-        Resolve the current process's cgroup directory.
-        Supports cgroup v2.
-        """
+    def _resolve_cgroup_path(self):
+        entries = Path("/proc/self/cgroup").read_text().splitlines()
 
-        with open("/proc/self/cgroup") as file:
-            entries = file.readlines()
-
+        # First, try the normal cgroup namespace path.
         for entry in entries:
-            hierarchy, controllers, relative_path = entry.strip().split(":", 2)
+            hierarchy, controllers, relative_path = entry.split(":", 2)
 
             if hierarchy == "0" and not controllers:
-                root = Path("/sys/fs/cgroup")
-                path = root / relative_path.lstrip("/")
+                relative = relative_path.lstrip("/")
 
-                if path.is_dir():
-                    return path
+                # Do not select the mount root when the process reports "/".
+                if relative:
+                    candidate = self.root / relative
+
+                    if (candidate / "cpu.stat").is_file():
+                        return candidate
+
+        # Docker Desktop fallback:
+        # The mounted host cgroup hierarchy contains:
+        # /sys/fs/cgroup/docker/<full-container-id>
+        hostname = Path("/etc/hostname").read_text().strip()
+
+        docker_root = self.root / "docker"
+
+        if docker_root.is_dir():
+            matches = [
+                path
+                for path in docker_root.iterdir()
+                if path.is_dir() and path.name.startswith(hostname)
+            ]
+
+            if len(matches) == 1:
+                return matches[0]
+
+            if len(matches) > 1:
+                raise RuntimeError(
+                    f"Multiple cgroups match hostname {hostname}: {matches}"
+                )
 
         raise RuntimeError(
-            "Unable to resolve cgroup v2 directory. "
-            "Check /proc/self/cgroup and /sys/fs/cgroup mounts."
+            "Cannot locate current process cgroup. "
+            f"Hostname: {hostname}, "
+            f"Entries: {entries}, "
+            f"Docker cgroup directory: {docker_root}"
         )
 
-    def _read(self, name):
-        path = self.cgroup_path / name
+    def read(self, name):
+        file = self.path / name
 
-        if not path.exists():
+        if not file.is_file():
             return None
 
-        return path.read_text().strip()
+        return file.read_text().strip()
 
-    def _read_cpu(self):
-        raw = self._read("cpu.stat")
+    def read_int(self, name):
+        value = self.read(name)
+        return int(value) if value is not None else None
+
+    def read_cpu(self):
+        raw = self.read("cpu.stat")
 
         if raw is None:
             return None
@@ -53,39 +81,39 @@ class CgroupMonitor:
             for line in raw.splitlines()
         )
 
-        return int(stats["usage_usec"])
-
-    def read_cpu(self):
-        current_cpu = self._read_cpu()
+        current = int(stats["usage_usec"])
         now = time.monotonic()
 
-        cpu_percent = None
+        utilization = None
 
-        if current_cpu is not None and self.previous_cpu is not None:
+        if self.previous_cpu is not None:
             elapsed = now - self.previous_time
 
             if elapsed > 0:
-                cpu_percent = (
-                    (current_cpu - self.previous_cpu)
+                utilization = (
+                    (current - self.previous_cpu)
                     / (elapsed * 1_000_000)
                     * 100
                 )
 
-        self.previous_cpu = current_cpu
+        self.previous_cpu = current
         self.previous_time = now
 
         return {
-            "usage_usec": current_cpu,
-            "utilization_percent": cpu_percent,
+            "usage_usec": current,
+            "utilization_percent": utilization,
+            "user_usec": int(stats["user_usec"]),
+            "system_usec": int(stats["system_usec"]),
+            "nr_throttled": int(stats.get("nr_throttled", 0)),
+            "throttled_usec": int(stats.get("throttled_usec", 0)),
         }
 
     def read_memory(self):
-        current = self._read("memory.current")
-        maximum = self._read("memory.max")
-        peak = self._read("memory.peak")
+        current = self.read_int("memory.current")
+        maximum = self.read("memory.max")
+        peak = self.read_int("memory.peak")
 
-        current = int(current) if current is not None else None
-        maximum = (
+        limit = (
             int(maximum)
             if maximum is not None and maximum != "max"
             else None
@@ -93,17 +121,17 @@ class CgroupMonitor:
 
         return {
             "current_bytes": current,
-            "limit_bytes": maximum,
-            "peak_bytes": int(peak) if peak else None,
+            "limit_bytes": limit,
+            "peak_bytes": peak,
             "utilization_percent": (
-                current / maximum * 100
-                if current is not None and maximum
+                current / limit * 100
+                if current is not None and limit
                 else None
             ),
         }
 
     def read_io(self):
-        raw = self._read("io.stat")
+        raw = self.read("io.stat")
 
         if raw is None:
             return []
@@ -112,7 +140,6 @@ class CgroupMonitor:
 
         for line in raw.splitlines():
             fields = line.split()
-            device = fields[0]
 
             stats = {
                 key: int(value)
@@ -121,18 +148,18 @@ class CgroupMonitor:
             }
 
             result.append({
-                "device": device,
+                "device": fields[0],
                 **stats,
             })
 
         return result
 
     def read_processes(self):
-        current = self._read("pids.current")
-        maximum = self._read("pids.max")
+        current = self.read_int("pids.current")
+        maximum = self.read("pids.max")
 
         return {
-            "current": int(current) if current is not None else None,
+            "current": current,
             "limit": (
                 int(maximum)
                 if maximum is not None and maximum != "max"
@@ -142,7 +169,7 @@ class CgroupMonitor:
 
     def collect(self):
         return {
-            "cgroup_path": str(self.cgroup_path),
+            "cgroup_path": str(self.path),
             "cpu": self.read_cpu(),
             "memory": self.read_memory(),
             "io": self.read_io(),

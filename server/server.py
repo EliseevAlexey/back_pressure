@@ -3,7 +3,6 @@ from flask import Flask
 from server.cgroup_monitor import CgroupMonitor
 
 app = Flask(__name__)
-
 monitor = CgroupMonitor()
 
 
