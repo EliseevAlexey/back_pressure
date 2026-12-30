@@ -1,2 +1,7 @@
 ### Metrics
 GET {{server_base_url}}/metrics
+
+
+
+### TEST
+GET {{server_base_url}}/test
